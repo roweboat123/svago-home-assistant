@@ -112,7 +112,7 @@ async def test_heat_deferral_is_visible_and_does_not_claim_normal_renewal(timer_
 
 
 @pytest.mark.parametrize("kind", ["heat", "massage"])
-async def test_disconnect_and_reconnect_do_not_show_a_retained_choice_as_running(
+async def test_retained_choice_is_not_running_before_connection_recovery(
     timer_connection, chair, kind
 ):
     entity = ContinuousStatusSensor(timer_connection, kind)

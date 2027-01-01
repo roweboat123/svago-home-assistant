@@ -153,6 +153,9 @@ class Controller:
         self._massage_renewal_task: asyncio.Task | None = None
         self._massage_tasks: set[asyncio.Task] = set()
         self._massage_renewal_trace: dict = {"outcome": "idle", "renewal_count": 0}
+        self._massage_recovery_pending = False
+        self._massage_recovery_candidate: Status | None = None
+        self._massage_recovery_intent: int | None = None
         self._heat_continuous = False
         self._heat_session = 0
         self._heat_running = False
@@ -225,7 +228,7 @@ class Controller:
 
     @property
     def massage_continuous(self) -> bool:
-        """Remembered choice; only an explicit start creates a renewal session."""
+        """Remembered choice, separate from an active renewal session."""
         return self._massage_continuous
 
     @property
@@ -274,6 +277,9 @@ class Controller:
         self._massage_starting = False
         self._massage_starting_timer = None
         self._massage_renewal_task = None
+        self._massage_recovery_pending = False
+        self._massage_recovery_candidate = None
+        self._massage_recovery_intent = None
         if clear_selection:
             self._massage_continuous = False
         if changed:
@@ -358,6 +364,12 @@ class Controller:
         self._settings_epoch += 1
         self._request_id += 1
         self._intent_sequence += 1
+        # Observe only the first usable report on this connection. An Off report
+        # must not become an invitation to adopt a later physical On.
+        self._massage_recovery_pending = connected and self._massage_continuous
+        self._massage_recovery_intent = (
+            self._intent_sequence if self._massage_recovery_pending else None
+        )
         self._needs_stop = False
         self._home_session = None
         if self._home_completion is not None:
@@ -404,6 +416,7 @@ class Controller:
         self._updated.set()
         self._observe_home_status(status, now)
         self._observe_tap_feedback(status, now)
+        self._observe_massage_recovery(status)
         if self._massage_running or self._massage_starting:
             if (
                 status.timer_minutes("massage") != CONTINUOUS_MASSAGE_MINUTES
@@ -764,7 +777,7 @@ class Controller:
         )
 
     async def return_home(self) -> None:
-        """Send native Home once and observe stable neutral motor/heat/massage feedback.
+        """Run native Home, observe stable neutral, then clear retained heat zones.
 
         Positions do not verify lumbar pressure or controller power. Successful
         completion separately records a command-based controller-power estimate.
@@ -843,9 +856,66 @@ class Controller:
                             ):
                                 break
                             await self._sleep(HOME_POLL_SECONDS)
+                        # The captured native command leaves Low/Off/Low zone
+                        # selections. Clear them only after travel has finished,
+                        # keeping the Home barrier until fresh feedback agrees.
+                        status = self._current(generation)
+                        reset = {
+                            "outcome": "not_needed",
+                            "status_before_hex": status.raw.hex().upper(),
+                        }
+                        trace["heat_zone_reset"] = reset
+                        if any(status.heat_level(zone) != "Off" for zone in HEAT_ZONES):
+                            payload = status.heat_off_command()
+                            sequence = self._status_sequence
+                            reset["command_hex"] = payload.hex().upper()
+                            reset["outcome"] = "waiting_for_status"
+                            try:
+                                await self._write_packet(payload)
+                                await self._wait_for(
+                                    generation,
+                                    lambda status: (
+                                        self._status_sequence > sequence
+                                        and status.positions == (0, 0, 0, 0)
+                                        and status.heat is False
+                                        and status.massage == "Off"
+                                        and all(
+                                            status.heat_level(zone) == "Off" for zone in HEAT_ZONES
+                                        )
+                                    ),
+                                    timeout_message=(
+                                        "Home returned to neutral, but the chair did not confirm "
+                                        "all heat zones Off; the cleanup was not resent."
+                                    ),
+                                )
+                                if session["invalid_positions"]:
+                                    raise ControlError(
+                                        "Unexpected Home position feedback; "
+                                        "a movement stop was attempted."
+                                    )
+                                reset["outcome"] = "confirmed"
+                            except asyncio.CancelledError:
+                                reset["outcome"] = "cancelled"
+                                raise
+                            except Exception as exc:
+                                reset["outcome"] = "failed"
+                                reset["error"] = str(exc)
+                                raise
+                            finally:
+                                reset["status_after_hex"] = (
+                                    self.status.raw.hex().upper() if self.status else None
+                                )
                 except BaseException as exc:
                     await self._best_effort_release(generation, motors=(0x80,) * 4)
                     if isinstance(exc, TimeoutError):
+                        if "heat_zone_reset" in trace:
+                            message = (
+                                "Home returned to neutral, but all heat zones Off were not "
+                                "confirmed before the time limit; a movement stop was attempted."
+                            )
+                            trace["heat_zone_reset"]["outcome"] = "failed"
+                            trace["heat_zone_reset"]["error"] = message
+                            raise ControlError(message) from exc
                         raise ControlError(
                             "Home did not report stable neutral positions with heat and massage Off "
                             "within the time limit; a movement stop was attempted."
@@ -1254,10 +1324,20 @@ class Controller:
         try:
             operation = self._serialized_operation() if enabled else self._operation()
             async with operation as generation:
-                continuous = enabled and self._heat_continuous
+                # Every explicit On starts a new Continuous session. A finite
+                # timer chosen afterward still controls that running session.
+                continuous = enabled
                 if continuous:
                     self._stop_heat_session("restarted")
+                    self._heat_continuous = True
+                    self._preferences_changed(self.timer_preferences)
                     session = self._heat_session
+                    self._changed()
+                    # Persist before wake/start so a restart cannot lose the
+                    # choice belonging to a successfully started session.
+                    await self._flush_timer_preferences()
+                    if not self._heat_continuous or session != self._heat_session:
+                        return
                 if enabled:
                     await self._activate(generation, "heat_on")
                 status = self._current(generation)
@@ -1265,28 +1345,37 @@ class Controller:
                 trace["status_before_hex"] = status.raw.hex().upper()
                 if continuous:
                     if not self._can_renew_heat(status):
-                        # An explicit Heat On keeps its existing behavior and
-                        # current duration. Do not add a second write resetting
-                        # a finite massage just to establish Continuous heat.
-                        payload = status.command(motors=(0xFF,) * 4, heat=True)
+                        # Set the startup zones in the explicit On packet while
+                        # retaining the current duration. Do not add a second
+                        # write resetting a finite massage to establish heat.
+                        payload = status.heat_start_command()
                         trace["command_hex"] = payload.hex().upper()
                         await self._write_packet(payload)
                         await self._wait_for(
                             generation,
-                            lambda status: self._status_sequence > sequence and status.heat is True,
+                            lambda status: (
+                                self._status_sequence > sequence
+                                and status.heat is True
+                                and all(status.heat_level(zone) == "High" for zone in HEAT_ZONES)
+                            ),
                         )
                     else:
-                        trace["command_hex"] = status.continuous_heat_command().hex().upper()
-                    await self._begin_continuous_heat(generation, session)
+                        trace["command_hex"] = (
+                            status.heat_start_command(continuous=True).hex().upper()
+                        )
+                    await self._begin_continuous_heat(generation, session, explicit_start=True)
                 else:
-                    trace["command_hex"] = (
-                        status.command(motors=(0xFF,) * 4, heat=enabled).hex().upper()
-                    )
-                    await self._send(generation, motors=(0xFF,) * 4, heat=enabled)
+                    payload = status.heat_off_command()
+                    trace["command_hex"] = payload.hex().upper()
+                    await self._write_packet(payload)
                     trace["outcome"] = "waiting_for_status"
                     await self._wait_for(
                         generation,
-                        lambda status: self._status_sequence > sequence and status.heat is enabled,
+                        lambda status: (
+                            self._status_sequence > sequence
+                            and status.heat is False
+                            and all(status.heat_level(zone) == "Off" for zone in HEAT_ZONES)
+                        ),
                     )
                 trace["outcome"] = "confirmed"
         except CommandSuperseded:
@@ -1302,6 +1391,76 @@ class Controller:
         finally:
             trace["status_after_hex"] = self.status.raw.hex().upper() if self.status else None
 
+    def _observe_massage_recovery(self, status: Status) -> None:
+        """Remember eligibility without writing before Bluetooth setup is ready."""
+        if self._massage_recovery_pending and status.massage == "Off":
+            # A decoded Off remains meaningful even when an unrelated heat field
+            # is unknown and makes the whole report unusable for commands.
+            self._massage_recovery_pending = False
+        if self._massage_recovery_pending and status.usable:
+            self._massage_recovery_pending = False
+            if (
+                self._massage_continuous
+                and status.massage in MASSAGE_MODES[1:]
+                and status.timer_minutes("massage") == CONTINUOUS_MASSAGE_MINUTES
+            ):
+                self._massage_recovery_candidate = status
+        candidate = self._massage_recovery_candidate
+        if candidate is not None and (
+            not status.usable
+            or status.massage != candidate.massage
+            or status.raw[6:8] != candidate.raw[6:8]
+            or status.raw[10] != candidate.raw[10]
+        ):
+            # Retain any observed Off/override even if another On arrives before
+            # the connection finishes checking its command capacity.
+            self._massage_recovery_candidate = None
+
+    def resume_massage_after_connection(self) -> None:
+        """Recover an already-running Continuous massage once setup succeeds.
+
+        The native timer reports its configured duration, not time remaining.
+        Renew at the first idle opportunity, without waking or starting massage,
+        then use the normal interval. Failure stays inside the renewal worker.
+        """
+        candidate = self._massage_recovery_candidate
+        intent = self._massage_recovery_intent
+        self._massage_recovery_pending = False
+        self._massage_recovery_candidate = None
+        self._massage_recovery_intent = None
+        status = self.status
+        if (
+            candidate is None
+            or status is None
+            or not self.available
+            or not self._massage_continuous
+            or intent != self._intent_sequence
+            or self._massage_running
+            or self._massage_starting
+            or self._massage_renewal_task is not None
+        ):
+            return
+        if (
+            status.massage != candidate.massage
+            or status.raw[6:8] != candidate.raw[6:8]
+            or status.raw[10] != candidate.raw[10]
+        ):
+            return
+        self._massage_running = True
+        self._massage_selector = status.raw[10]
+        self._massage_renewal_trace = {
+            "outcome": "recovering",
+            "renewal_count": 0,
+            "resumed_after_connection": True,
+        }
+        self._massage_renewal_task = asyncio.create_task(
+            self._massage_renewal_loop(self._generation, self._massage_session, initial_delay=0),
+            name="svago_massage_renewal",
+        )
+        self._massage_tasks.add(self._massage_renewal_task)
+        self._massage_renewal_task.add_done_callback(self._massage_tasks.discard)
+        self._changed()
+
     async def set_massage(self, mode: str) -> None:
         if mode not in MASSAGE_MODES:
             raise ControlError("Unknown massage mode")
@@ -1309,10 +1468,18 @@ class Controller:
             self._stop_massage_session("turned_off")
         operation = self._serialized_operation() if mode != "Off" else self._operation()
         async with operation as generation:
-            continuous = mode != "Off" and self._massage_continuous
+            # Choosing any active mode is an explicit new start, including a
+            # change from another mode or a previously selected finite timer.
+            continuous = mode != "Off"
             if continuous:
                 self._stop_massage_session("mode_changed")
+                self._massage_continuous = True
+                self._preferences_changed(self.timer_preferences)
                 session = self._massage_session
+                self._changed()
+                await self._flush_timer_preferences()
+                if not self._massage_continuous or session != self._massage_session:
+                    return
             if mode != "Off":
                 await self._activate(generation, "massage")
             if continuous:
@@ -1482,7 +1649,9 @@ class Controller:
             and status.timer_minutes("massage") == CONTINUOUS_MASSAGE_MINUTES
         )
 
-    async def _begin_continuous_heat(self, generation: int, session: int) -> None:
+    async def _begin_continuous_heat(
+        self, generation: int, session: int, *, explicit_start: bool = False
+    ) -> None:
         if not self._heat_continuous or session != self._heat_session:
             return
         self._heat_renewal_trace = {"outcome": "starting", "renewal_count": 0}
@@ -1490,7 +1659,11 @@ class Controller:
             status = self._current(generation)
             deferred = not self._can_renew_heat(status)
             if not deferred:
-                payload = status.continuous_heat_command()
+                payload = (
+                    status.heat_start_command(continuous=True)
+                    if explicit_start
+                    else status.continuous_heat_command()
+                )
                 self._heat_starting = True
                 self._heat_starting_active = status.heat is True
                 self._heat_selector = status.raw[10]
@@ -1505,6 +1678,10 @@ class Controller:
                         self._status_sequence > sequence
                         and status.heat is True
                         and status.timer_minutes("heat") == CONTINUOUS_HEAT_MINUTES
+                        and (
+                            not explicit_start
+                            or all(status.heat_level(zone) == "High" for zone in HEAT_ZONES)
+                        )
                     ),
                 )
             if not self._heat_continuous or session != self._heat_session:

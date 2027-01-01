@@ -1,5 +1,126 @@
 # Changelog
 
+## 1.1.2 — 2027-01-01
+
+- Select and save Continuous on every HA massage-mode start/change or Heat On
+  action. A finite timer selected afterward applies to that session; the next
+  start selects Continuous again. A failed preference save blocks the start.
+- Recover Continuous massage renewal after restart/reconnect when saved
+  preferences and fresh feedback identify an already-running 45-minute massage.
+  Recovery sends no wake or movement command and does not start idle massage.
+- Set all three heat zones High on Heat On and Off on Heat Off. Preserve later
+  zone adjustments during automatic renewal and timer-only Continuous selection.
+- Keep observed heat Off during Continuous massage starts, renewals and recovery.
+- Clear remaining heat-zone levels after Return to neutral reaches stable neutral,
+  without sending a wake command. Require fresh confirmation before completing
+  Home or running the latest waiting control.
+- Preserve memories, entity identities, native preset settings and movement timing.
+
+The owner confirmed the heat/massage behavior and that Home clears all zones
+while the wired controller stays off. Sustained massage renewal after restart
+remains unconfirmed. See the [release notes](docs/RELEASE_NOTES-1.1.2.md) and
+[validation record](VALIDATION.md).
+
+## 1.1.2rc5 — 2027-01-01 — local test build
+
+- Clear all three heat-zone levels after Return to neutral has reported stable
+  neutral positions with master heat and massage Off. Preserve the exact native
+  Home invocation and send the follow-up Off command without a wake command.
+- Require fresh confirmation of the zone reset before completing Home and
+  releasing the latest waiting control. Keep immediate Stop and discard waiting
+  requests after cancellation, failure or disconnect.
+- Retain rc4's all-zone Heat Off and explicit heat-Off massage behavior, which
+  the owner reported working as intended.
+
+The Home zone reset and wired-controller behavior after its follow-up command
+still need a chair check. Sustained massage renewal after restart also remains
+unconfirmed. Version 1.1.1 remains the latest stable release; publication of
+1.1.2 is paused for this correction. See
+[candidate notes](docs/RELEASE_NOTES-1.1.2rc5.md) and
+[validation](VALIDATION.md).
+
+## 1.1.2rc4 — 2027-01-01 — local test build
+
+- Set backrest, seat and footrest heat to Off together with master heat on every
+  explicit HA Heat Off action. Require fresh confirmation that heat and all
+  three zones are Off, including when master heat was already Off.
+- Keep heat explicitly Off in Continuous massage start, renewal and recovery
+  commands when the chair reports heat Off. Retain the existing heat-preserving
+  behavior while heat is On.
+- Retain Heat On's all-High startup and Continuous selection. Individual changes
+  made while heat is running survive automatic renewal and timer-only Continuous
+  selection; Heat Off clears the zone levels.
+- Preserve the saved timer choice when stopping heat, and keep memory profiles,
+  native presets and observed physical-control settings unchanged.
+- Record the rc3 diagnostic confirming all-High Heat On, successful master Heat
+  Off and an initial massage recovery renewal. The owner's Off feedback exposed
+  the zone-level display mismatch addressed here.
+
+The new Off zone reset, massage heat-state fix and sustained massage renewal
+after restart still need a chair check. Version 1.1.1 remains the latest stable
+release. This candidate has not been published. See
+[candidate notes](docs/RELEASE_NOTES-1.1.2rc4.md) and
+[validation](VALIDATION.md).
+
+## 1.1.2rc3 — 2027-01-01 — local test build
+
+- Set backrest, seat and footrest heat to High on every HA Heat On action,
+  including an On action while heat is already running. Keep the automatic
+  Continuous choice and save-before-start behavior from rc2.
+- Allow individual zone adjustments after starting. Automatic heat renewal,
+  timer-selector Continuous and Heat Off retain those adjustments; the next
+  explicit Heat On resets all three zones to High.
+- Keep memory recall's saved zone levels and the native presets' captured settings.
+  An automation that needs different zone levels must set them after Heat On.
+- Record the owner's successful rc2 direct HA massage start with Continuous and
+  heat startup after enabling one zone. The prior Heat On failures occurred with
+  all three zones Off; the connection and saved Continuous choices were healthy.
+
+The all-High startup default and sustained massage renewal after restart still
+need a chair check. Version 1.1.1 remains the latest stable release. This candidate
+has not been published. See [candidate notes](docs/RELEASE_NOTES-1.1.2rc3.md)
+and [validation](VALIDATION.md).
+
+## 1.1.2rc2 — 2027-01-01 — local test build
+
+- Select Continuous whenever an HA non-Off massage-mode selection or Heat On
+  action runs. Include changes between massage modes, repeated selection of the
+  same mode and Heat On while already on.
+- Apply a finite timer selected after the start to the current session. The next
+  explicit HA start selects Continuous again. Automations that want a finite
+  session must set its timer after starting the function.
+- Save the Continuous choice before sending a wake/start command; a failed save
+  blocks the start. Load existing stored choices as saved, and retain the previous
+  finite defaults for new or missing preferences. Loading and Off actions do not
+  turn either function on or select Continuous.
+- Retain rc1's massage recovery after restart/reconnect. Keep memory recall's
+  saved timers, native presets' finite timers and existing heat recovery behavior.
+
+A separate rc1 diagnostic confirmed its initial automatic recovery renewal;
+sustained operation after restart and the new start defaults still need a chair check.
+
+Version 1.1.1 remains the latest stable release. This candidate is for local
+testing and has not been published. See [candidate notes](docs/RELEASE_NOTES-1.1.2rc2.md)
+and [validation](VALIDATION.md).
+
+## 1.1.2rc1 — 2026-12-31 — local test build
+
+- Recover Continuous massage renewal after an HA restart, integration reload or
+  Bluetooth reconnect when the first usable chair status reports an active
+  45-minute massage and the saved Continuous choice is selected.
+- Wait for complete Bluetooth setup, renew the existing mode immediately, then
+  retain the 40-minute schedule. Send no wake or movement target during recovery.
+- Skip recovery for an initial Off, finite 15/30-minute timer or unknown setting.
+  Discard pending recovery after an observed Off, mode/timer/preset change or
+  intervening control, preserving existing foreground-command priority.
+- Record the owner's 88-minute massage run on 1.1.1 with two completed renewals.
+  The earlier stop followed an HA restart that ended the renewal worker.
+
+Heat recovery, movement timing and saved-memory behavior are unchanged. The
+restart/reload fix still needs a physical chair check. Version 1.1.1 remains the
+latest stable release; this candidate has not been published. See
+[candidate notes](docs/RELEASE_NOTES-1.1.2rc1.md) and [validation](VALIDATION.md).
+
 ## 1.1.1 — 2026-11-25
 
 - Delay saved Continuous preference changes until a queued heat or massage timer

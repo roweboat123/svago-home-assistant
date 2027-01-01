@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import status_with
-from test_home import CAPTURED_HOME, HomeChair
+from test_home import CAPTURED_HOME, HomeChair, assert_home_with_zone_reset
 
 from custom_components.svago.connection import Connection
 from custom_components.svago.controller import CommandSuperseded, ControlError
@@ -145,13 +145,13 @@ async def test_failed_home_cannot_release_recall_after_storage_later_returns(rig
 async def test_successful_home_releases_disk_delayed_latest_memory_once(rig):
     home, recall = await rig.begin_home_and_recall()
     await rig.finish_home(home)
-    assert rig.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(rig)
     assert not recall.done()
     rig.load_release.set()
     await asyncio.wait_for(recall, 1)
-    assert len(rig.writes) == 3
-    assert rig.writes[1][5] == 0x11
-    assert rig.writes[2][5] == 0 and rig.writes[2][10] == 0x12
+    assert len(rig.writes) == 4
+    assert rig.writes[2][5] == 0x11
+    assert rig.writes[3][5] == 0 and rig.writes[3][10] == 0x12
     assert rig.controller.status.positions == (2, 3, 4, 5)
     assert rig.controller.last_activation["post_home_settle"]["required_seconds"] == 0.25
     rig.connection.memories.async_save.assert_not_awaited()
@@ -187,12 +187,12 @@ async def test_newer_memory_reservation_replaces_manual_before_disk_returns(rig)
     await rig.finish_home(home)
     with pytest.raises(CommandSuperseded):
         await asyncio.wait_for(manual, 1)
-    assert rig.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(rig)
     assert not recall.done()
     rig.load_release.set()
     await asyncio.wait_for(recall, 1)
-    assert len(rig.writes) == 3
-    assert rig.writes[1][5] == 0x11 and rig.writes[2][10] == 0x12
+    assert len(rig.writes) == 4
+    assert rig.writes[2][5] == 0x11 and rig.writes[3][10] == 0x12
     assert not any(0x82 in packet[13:17] for packet in rig.writes)
 
 
@@ -212,5 +212,5 @@ async def test_cancelling_latest_disk_delayed_memory_does_not_revive_older_manua
         await asyncio.wait_for(manual, 1)
     rig.load_release.set()
     await asyncio.sleep(0)
-    assert rig.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(rig)
     assert rig.controller.last_activation is None

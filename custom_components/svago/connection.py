@@ -481,6 +481,10 @@ class Connection:
         finally:
             self._connecting = False
             self.notify_listeners()
+        # Notifications precede the MTU/capacity checks. Only a fully ready
+        # connection may recover renewal, and a renewal failure must not turn
+        # successful setup into a reconnect/retry loop.
+        self.controller.resume_massage_after_connection()
 
     async def _connect_services(self):
         """Refresh missing services once, without sending a chair command."""

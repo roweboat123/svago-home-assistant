@@ -44,7 +44,7 @@ def test_renewal_payload_preserves_heat_settings_and_other_context(mode, heat):
     assert packet[8:13] == before.raw[8:13]
     assert packet[13:17] == b"\xff" * 4
     assert packet[17] == MASSAGE_MODES.index(mode)
-    assert packet[18] == 0 and packet[19] == 0x8F
+    assert packet[18] == 0 and packet[19] == (0x8F if heat else 2)
     assert packet[20:25] == before.raw[20:25]
     assert packet[25] == checksum(packet)
 
@@ -104,7 +104,7 @@ async def test_renewal_rebuilds_latest_status_without_heat_or_activation(continu
     assert await chair.controller._renew_massage_once(generation, session)
     assert len(chair.writes) == 1
     packet = chair.writes[0]
-    assert packet[5] == 0 and packet[19] == 0x8F
+    assert packet[5] == 0 and packet[19] == 2
     assert packet[8:10] == before.raw[8:10]
     assert packet[20:25] == before.raw[20:25]
     assert chair.controller.status.heat is False

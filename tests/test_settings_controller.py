@@ -55,7 +55,7 @@ async def test_timer_update_while_function_off_preserves_other_settings(chair, k
     assert after.timer_minutes(other) == before.timer_minutes(other)
 
 
-async def test_selected_heat_settings_survive_on_off_and_following_controls(chair):
+async def test_heat_toggles_set_zones_then_following_controls_preserve_them(chair):
     await chair.controller.set_timer("heat", 180)
     await chair.controller.set_heat_level("backrest", "Low")
     await chair.controller.set_heat_level("seat", "Off")
@@ -66,7 +66,9 @@ async def test_selected_heat_settings_survive_on_off_and_following_controls(chai
     await chair.controller.set_massage("Gentle")
     await chair.controller.adjust_lumbar(True)
     assert all(packet[8:10] == bytes.fromhex("2a30") for packet in chair.writes[start:])
-    assert all(packet[20:23] == bytes((1, 0, 3)) for packet in chair.writes[start:])
+    assert chair.writes[start][20:23] == bytes((1, 0, 3))  # Wake retains settings.
+    assert chair.writes[start + 1][20:23] == b"\x03" * 3
+    assert all(packet[20:23] == b"\x00" * 3 for packet in chair.writes[start + 2 :])
 
 
 async def test_same_value_needs_a_new_report(chair):
@@ -161,7 +163,7 @@ async def test_independent_settings_wait_for_confirmed_state_without_undoing_eac
     assert chair.controller.setting_requests[-1]["outcome"] == "confirmed"
 
 
-async def test_heat_on_waits_for_zone_setting_and_preserves_it(chair):
+async def test_heat_on_waits_for_zone_setting_then_applies_start_defaults(chair):
     chair.controller.accept_status(status_with(heat=False))
     chair.feedback = False
     setting = asyncio.create_task(chair.controller.set_heat_level("seat", "Low"))
@@ -173,7 +175,8 @@ async def test_heat_on_waits_for_zone_setting_and_preserves_it(chair):
     chair.controller.accept_status(status_with(heat=False, **{"21": 1}))
     await asyncio.gather(setting, heat)
     assert len(chair.writes) == 3  # Zone, activation, Heat On.
-    assert all(payload[21] == 1 for payload in chair.writes)
+    assert all(payload[21] == 1 for payload in chair.writes[:2])
+    assert chair.writes[-1][20:23] == b"\x03" * 3
     assert chair.controller.status.heat is True
 
 

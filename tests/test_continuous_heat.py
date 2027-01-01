@@ -351,6 +351,7 @@ async def test_heat_off_cancels_pending_renewal_write(heat_chair, monkeypatch):
     await asyncio.wait_for(entered.wait(), timeout=1)
     await chair.controller.set_heat(False)
     assert chair.writes[-1][19] == 2
+    assert chair.writes[-1][20:23] == b"\x00" * 3
     count = len(chair.writes)
     blocked.set()
     await asyncio.sleep(0.02)
@@ -373,6 +374,7 @@ async def test_heat_off_cancels_pending_confirmation_without_touching_massage(
     chair.feedback = True
     await chair.controller.set_heat(False)
     assert not massage_task.done()
+    assert chair.controller.status.raw[20:23] == b"\x00" * 3
     assert chair.controller.massage_renewal_diagnostics["active"]
     assert not chair.controller.heat_renewal_diagnostics["active"]
 
@@ -511,7 +513,7 @@ async def test_explicit_start_allows_old_off_report_until_first_on_acknowledgmen
     await wait_until(lambda: len(chair.writes) == 2)
     report(chair)  # Periodic old-state feedback before the first On confirmation.
     if kind == "heat":
-        report(chair, **{"19": 1, "8": 0x2A, "9": 0x30})
+        report(chair, **{"19": 1, "8": 0x2A, "9": 0x30, "20": 3, "21": 3, "22": 3})
         if stop_after_first_on:
             report(chair, **{"19": 2})
             report(chair, **{"19": 1})

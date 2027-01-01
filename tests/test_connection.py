@@ -152,7 +152,7 @@ async def test_diagnostics_retains_exact_frames_after_disconnect_without_writing
         None, SimpleNamespace(runtime_data=connection)
     )
     assert endpoint.write_gatt_char.await_count == before
-    assert result["version"] == "1.1.1"
+    assert result["version"] == "1.1.2"
     assert result["last_status_hex"] == TV_STATUS.hex().upper()
     assert result["connected"] is False
     assert any(
@@ -191,7 +191,13 @@ async def test_heat_trace_survives_history_rollover_without_writes(transport):
 
     # Heat is already on, but each write still needs its own fresh report.
     async def report_after_write(characteristic, payload, **kwargs):
-        endpoint.callback(endpoint.notify, status_with(heat=True, **{"5": payload[5]}).raw)
+        endpoint.callback(
+            endpoint.notify,
+            status_with(
+                heat=True,
+                **{str(index): payload[index] for index in (5, 8, 9, 20, 21, 22)},
+            ).raw,
+        )
 
     endpoint.write_gatt_char.side_effect = report_after_write
     await connection.controller.set_heat(True)
@@ -215,7 +221,7 @@ async def test_diagnostics_before_setup_has_no_connection_side_effects():
     from custom_components.svago.diagnostics import async_get_config_entry_diagnostics
 
     assert await async_get_config_entry_diagnostics(None, SimpleNamespace()) == {
-        "version": "1.1.1",
+        "version": "1.1.2",
         "connection_initialized": False,
     }
 

@@ -13,7 +13,7 @@ movement commands or arbitrary retries.
 
 ## Development
 
-Use a separate Python 3.14.10 environment; do not install development dependencies
+Use a separate Python 3.14.11 environment; do not install development dependencies
 inside a running Home Assistant installation.
 
 ```sh
@@ -26,7 +26,7 @@ python3.14 -m venv .venv
 
 The pinned test dependencies provide the minimum supported Home Assistant runtime.
 Repeat the checks in a separate environment using `requirements-test-current.txt`
-for the current supported release, Home Assistant 2026.11.2. Update that file and
+for the reported Home Assistant version, 2026.12.4. Update that file and
 the CI matrix when validating a newer stable release. The GitHub workflows test
 both versions and run Ruff, hassfest, and the Marketplace/HACS checks.
 

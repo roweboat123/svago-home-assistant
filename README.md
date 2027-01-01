@@ -1,7 +1,7 @@
 # Svago Motion Mastery for Home Assistant
 
 Local Bluetooth control for Svago Motion Mastery chair.
-Version **1.1.1** — stable release.
+Version **1.1.2**.
 
 A compatible HA Bluetooth adapter or active Bluetooth proxy must be within range.
 
@@ -9,21 +9,31 @@ This is an independent community integration, not an official Svago product.
 Support is based on the Motion Mastery protocol; compatibility with other Svago
 controllers or firmware has not been established.
 
-## What's new in 1.1.1
+## What's new in 1.1.2
 
-- Heat and massage timer choices waiting behind Home or another setting leave
-  saved Continuous preferences unchanged until the request can run. A discarded
-  waiting request does not change those preferences.
-- A finite timer selection stops Continuous renewal only when its validated
-  command is ready to be sent. Cancelling it while queued preserves the running
-  renewal session.
-- Selecting Continuous while heat or massage is off still arms a future explicit
-  start without turning that function on.
+- Starting or changing a massage mode, or turning Heat on, selects **Continuous**
+  every time. For a finite session, start first and then select a timer.
+- **Heat On** sets backrest, seat and footrest heat to **High**. Adjust individual
+  zones afterward; automatic renewals retain those adjustments.
+- **Heat Off** stops heat and sets all three zones to **Off** together.
+- Starting or renewing Continuous massage keeps heat Off when it is already Off.
+- **Return to neutral** clears all three heat zones after the chair finishes
+  returning home. HA confirms the reset before running the latest waiting control.
+- Save the Continuous choice before sending the wake/start command; a failed
+  save blocks the start.
+- Resume Continuous massage renewal after a restart or reconnect when the saved
+  choice and fresh chair feedback identify an already-running 45-minute massage.
 
-Existing memories and timer preferences are retained when upgrading. Fresh
-installations start with empty memory slots. See the [release notes](docs/RELEASE_NOTES-1.1.1.md)
-for upgrade details and [validation record](VALIDATION.md) for tested behavior
-and remaining physical-validation limits.
+The owner confirmed the heat/massage behavior and that Return to neutral clears
+all zones while the wired controller stays off. Initial massage recovery renewals
+have been recorded; sustained operation after a restart remains to be checked.
+Heat renewal still requires an explicit start after reconnection.
+
+Existing memories and stored timer choices are retained on upgrade/load; a later
+HA massage-mode selection or Heat On action applies the new Continuous policy.
+Fresh installations start with empty memory slots. See the
+[release notes](docs/RELEASE_NOTES-1.1.2.md) for upgrade details and the
+[validation record](VALIDATION.md) for tested behavior and remaining limits.
 
 ## Install and connect
 
@@ -59,13 +69,13 @@ On a fresh install, Memory 1, Memory 2 and Memory 3 start empty.
 | Headrest, backrest, seat and footrest direction buttons | Make a short adjustment |
 | Lumbar inflate / deflate | Send a three-second adjustment, then release |
 | Stop movement | Interrupt movement and discard older waiting adjustments |
-| Heat | Turn master heat on or off |
-| Backrest / seat / footrest heat | Choose Off, Low, Medium or High |
+| Heat | On sets all three zones High with Continuous; Off stops heat and sets all three zones Off |
+| Backrest / seat / footrest heat | Adjust each zone after starting: Off, Low, Medium or High |
 | Heat timer | 60, 120, 180 minutes or Continuous |
 | Massage | Off, Gentle, Relax, Stretch, Wave or Vigorous |
 | Massage timer | 15, 30, 45 minutes or Continuous |
 | ZGR / Lay flat | Apply the captured native program |
-| Return to neutral | Run the native Home operation and stop Continuous renewal |
+| Return to neutral | Return home, stop heat/massage and Continuous renewal, then set all heat zones Off |
 | Memory 1–3 | Recall a saved Home Assistant profile, or save while Set memory is on |
 | Set memory | Arm one memory save |
 
@@ -102,9 +112,10 @@ Lumbar has no established position feedback, so it remains buttons.
 and zone settings.** They are full chair programs, not movement-only buttons.
 They apply finite timers and exit Continuous.
 
-**Return to neutral** uses the same native operation captured when powering off
-the Bluetooth remote. The exact invocation includes timer resets and heat-zone
-selections of backrest Low, seat Off and footrest Low, with master heat Off.
+**Return to neutral** returns the chair home, stops heat and massage, and leaves
+all three heat zones Off. After the chair reports stable neutral positions, HA
+clears any remaining zone levels without sending a wake command. It waits for
+fresh confirmation before completing Home or running a waiting control.
 Reported neutral positions do not independently measure controller power or
 lumbar pressure. The diagnostic controller state is an estimate based on HA
 actions. Movement, recall, presets and comfort/settings requests wait for Home
@@ -114,9 +125,35 @@ joins the current Home and clears a waiting follow-up without resending Home.
 
 ## Continuous heat and massage
 
-Select **Continuous** in either timer, then turn Heat on or choose a massage mode.
-Selecting Continuous while the function is already running starts managed renewal.
-Selecting it while the function is off only remembers the choice.
+Choose a massage mode or turn Heat on in HA to start with **Continuous**. Each
+non-Off massage selection resets its timer to Continuous, including a different
+mode or the same mode again. Each Heat On action does the same for the heat timer.
+These rules also apply when an automation calls those HA controls.
+
+Heat On also sets **backrest, seat and footrest heat to High**. You can then
+adjust or turn off individual zones. Automatic renewals retain those adjustments;
+another Heat On action resets all three to High. Choosing Continuous from the
+heat timer selector retains the current zone levels and does not turn on idle heat.
+Heat Off stops heat and sets all three zone levels to Off.
+An automation that needs different zone levels should set them after Heat On.
+
+Starting or renewing Continuous massage keeps heat explicitly Off when the chair
+reports it Off. If heat is already On, massage retains the existing heat settings.
+
+For a finite session, start the function first, then select its desired duration.
+The finite timer stops that function's Continuous renewal for the current session.
+Its next HA massage-mode selection or Heat On action returns to Continuous. An
+automation that needs a finite duration should therefore set the timer after its
+start action.
+
+Saved timer choices, including finite choices, are loaded as saved. Fresh
+installations and missing preference files retain their previous finite defaults;
+the Continuous policy applies when an explicit HA start runs. That choice is saved
+before sending a wake/start command, and a failed save blocks the start. Loading
+preferences does not turn a function on. Manually selecting Continuous while a
+function is running starts managed renewal. Selecting it while the function is
+off only remembers the choice. Memory recall uses its saved settings, and ZGR /
+Lay flat retain their native finite timers.
 
 | Function | Native duration | Renew after |
 | --- | --- | --- |
@@ -127,10 +164,27 @@ Each renewal is one brief Bluetooth command. Home Assistant renews five minutes
 before native expiry to allow time for a busy chair or delayed response. It does
 not disable the chair's timer.
 
-Use Heat Off or Massage Off to stop that function. The Continuous choice stays
-selected for the next explicit start. Connection loss or a Home Assistant restart
-ends the running renewal session but retains the choice. Reconnecting never
-restarts heat, massage or a renewal session automatically.
+Use Heat Off or Massage Off to stop that function and its renewal. Off retains
+the current timer choice; the next explicit HA start selects Continuous again.
+Connection loss or a Home Assistant restart ends the running renewal session
+but retains the stored choice.
+
+After reconnecting, massage renewal can resume if **Continuous was selected** and
+the connection's first usable status reports **massage already running with a
+45-minute timer**. Recovery waits for Bluetooth setup to finish, renews the current
+mode immediately because its remaining time is unknown, then uses the normal
+40-minute interval. It sends no wake or movement target and preserves heat settings.
+An Off, changed mode/timer/preset, or intervening control before recovery begins
+discards that pending recovery. A first Off report followed by physical On does
+not start a renewal session. Start the mode explicitly in HA when recovery is skipped.
+
+An externally selected 45-minute massage while HA was offline cannot be
+distinguished from the earlier Continuous session using the saved choice and
+chair feedback. If Continuous remains selected, that already-running massage can
+also qualify for recovery. For finite operation, choose a finite timer in HA
+after starting the function.
+Heat renewal still requires an explicit start after reconnecting. Neither function
+is turned on automatically after an observed Off.
 
 **Heat continuous status** and **Massage continuous status** show whether HA is
 actually managing renewal. Their details explain why a session is waiting or stopped.
@@ -152,8 +206,14 @@ leaves it off. Missing feedback or a failed renewal ends the affected session,
 and any still-running function remains subject to its last native timer.
 
 Finite timer selectors display the configured duration, not a live countdown.
-The longer renewal combinations and simultaneous heat/massage operation still
-need physical validation beyond the separately demonstrated renewal behavior.
+One 88-minute massage run with renewals at 40 and 80 minutes has been observed.
+Later diagnostics confirmed initial automatic recovery renewals, rc2 direct HA
+massage startup with Continuous and rc3 Heat On with all three zones High. The
+owner confirmed Heat Off and Return to neutral clear all zones, massage keeps
+heat Off, and the wired controller stays off after Home. Sustained renewal after
+a restart, indefinite operation and independent heat-countdown preservation
+still need physical validation; see the
+[validation record](VALIDATION.md).
 
 ## Save and recall memories
 
@@ -210,7 +270,8 @@ availability, skip wake commands or alter command timing.
 
 - **After power returns:** the integration reconnects automatically. Keep the Motion
   Mastery Bluetooth remote off and wait for **Ready** before using the controls.
-  Reconnection does not replay movement or restart heat, massage or Continuous sessions.
+  Reconnection does not replay movement or turn on an Off function. Continuous
+  massage renewal can resume for an already-running 45-minute session as described above.
 - **Cannot connect:** confirm power, turn off the Motion Mastery Bluetooth remote,
   and check that HA has a connectable adapter or active Bluetooth proxy in range.
 - **Request completed but no movement:** check the requested direction and position;

@@ -64,6 +64,16 @@ def assert_home_once(chair):
     assert chair.writes.count(CAPTURED_HOME) == 1
 
 
+def assert_home_with_zone_reset(chair, start=0):
+    packets = chair.writes[start:]
+    assert len(packets) == 2 and packets[0] == CAPTURED_HOME
+    cleanup = packets[1]
+    assert cleanup[5] == 0
+    assert cleanup[13:17] == b"\xff" * 4
+    assert cleanup[17:23] == b"\x00\x00\x02\x00\x00\x00"
+    assert chair.controller.last_home_request["heat_zone_reset"]["outcome"] == "confirmed"
+
+
 async def test_home_sends_exact_capture_once_and_observes_staged_return(home_chair):
     chair = home_chair
     chair.controller.accept_status(Status(bytes.fromhex(CAPTURED_HOME_REPORTS[0][1])))
@@ -81,7 +91,7 @@ async def test_home_sends_exact_capture_once_and_observes_staged_return(home_cha
     await chair.controller.return_home()
 
     assert HOME_COMMAND == CAPTURED_HOME
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
     assert 8.745 <= chair.time < 9
     assert chair.controller.last_activation is None
     assert not chair.controller.busy
@@ -97,7 +107,7 @@ async def test_home_sends_exact_capture_once_and_observes_staged_return(home_cha
     assert trace["status_reports"] >= 2
     assert 1 <= len(trace["reports"]) <= 64
     await chair.controller.turn_on()
-    assert len(chair.writes) == 2  # A completed Home leaves no old stop to replay.
+    assert len(chair.writes) == 3  # A completed Home leaves no old stop to replay.
     assert chair.writes[-1][5] == 0x11
 
 
@@ -109,7 +119,7 @@ async def test_already_neutral_needs_new_reports_spanning_two_seconds(home_chair
 
     await chair.controller.return_home()
 
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
     assert 2 <= chair.time < 2.2
     assert chair.controller.last_home_request["status_reports"] >= 2
 
@@ -169,7 +179,7 @@ async def test_zero_positions_need_heat_and_massage_off_for_full_stable_window(h
     chair.on_sleep = report
     await chair.controller.return_home()
 
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
     assert 5 <= chair.time < 5.3
     assert chair.controller.status.heat is False
     assert chair.controller.status.massage == "Off"
@@ -198,7 +208,7 @@ async def test_transient_nonneutral_report_between_polls_restarts_stability(home
 
     assert transient_sent
     assert 3 <= chair.time < 3.4
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
 
 
 @pytest.mark.parametrize("problem", ["stale", "disconnected", "missing", "unknown", "bounds"])
@@ -376,7 +386,7 @@ async def test_home_hands_off_existing_lumbar_before_native_dispatch(home_chair)
             await old
         home_index = chair.writes.index(CAPTURED_HOME)
         assert chair.writes[home_index - 1][13:17] == b"\x80" * 4
-        assert chair.writes[home_index:] == [CAPTURED_HOME]
+        assert_home_with_zone_reset(chair, home_index)
         assert_home_once(chair)
     finally:
         old.cancel()
@@ -433,6 +443,6 @@ async def test_home_retires_continuous_workers_at_dispatch_preserving_choices(ho
 
     assert all(worker.done() for worker in workers)
     assert chair.controller.timer_preferences == {"massage": True, "heat": True}
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
     assert not chair.controller.massage_renewal_diagnostics["active"]
     assert not chair.controller.heat_renewal_diagnostics["active"]

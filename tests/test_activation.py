@@ -101,6 +101,7 @@ async def test_waits_for_activation_response_and_uses_latest_settings(chair):
     await task
     assert len(chair.writes) == 2
     assert chair.writes[-1][19] == 2 and chair.writes[-1][8:10] == b"\x00\x00"
+    assert chair.controller.status.heat is False
     assert chair.controller.status.massage == "Relax"
 
 

@@ -226,7 +226,9 @@ async def test_heat_off_supersedes_heat_on_feedback_wait(chair):
         if payload[5] == 0x11:
             chair.controller.accept_status(status_with(heat=False, **{"5": 0x11}))
         elif payload[13:17] == b"\xff" * 4 and payload[19] == 2:
-            chair.controller.accept_status(status_with(heat=False))
+            chair.controller.accept_status(
+                status_with(heat=False, **{str(i): payload[i] for i in (20, 21, 22)})
+            )
 
     chair.on_write = acknowledge_activation_or_off
     pending_on = asyncio.create_task(entity.execute(chair.controller.set_heat(True)))
@@ -237,6 +239,7 @@ async def test_heat_off_supersedes_heat_on_feedback_wait(chair):
     assert chair.controller.last_heat_request["requested"] is False
     assert chair.controller.last_heat_request["outcome"] == "confirmed"
     assert chair.controller.last_heat_request["command_hex"] == chair.writes[-1].hex().upper()
+    assert chair.controller.status.raw[20:23] == b"\x00" * 3
     assert not chair.controller.busy
 
 

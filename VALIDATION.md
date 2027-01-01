@@ -1,11 +1,217 @@
-# Validation — Svago 1.1.1
+# Validation — Svago 1.1.2
 
 ## Scope
 
-Prepared November 25, 2026. The integration was developed against a Motion Mastery
-chair using captured Bluetooth traffic and physical command tests. Automated
-checks exercise Home Assistant behavior with simulated transport and feedback;
+Updated January 1, 2027. Version 1.1.2 promotes the owner-tested rc5 behavior
+without runtime changes beyond the version. The integration was developed
+against a Motion Mastery chair using captured Bluetooth traffic and physical
+command tests. Automated checks exercise Home Assistant behavior with simulated transport and feedback;
 they do not establish behavior on other chair models, firmware or adapters.
+
+## Stable release validation
+
+Version 1.1.2 passed **1,492 tests** on each of Home Assistant **2026.10.0**
+and **2026.12.4**, using Python **3.14.11**, plus Ruff lint, formatting and
+source whitespace checks. Hosted release validation must also pass for the
+exact stable revision before publication.
+
+The owner confirmed that rc4's heat and massage behavior worked as intended.
+After rc5, the owner explicitly confirmed that Return to neutral turns all heat
+zones Off and the wired controller stays off. This confirmation does not add
+new physical results for queued controls, Stop, or long-duration timer renewal.
+
+## Return to neutral heat-zone behavior
+
+The owner reported rc4 working as intended after the heat and massage changes,
+then paused release preparation after finding that Return to neutral left
+heat-zone levels selected. The captured native Home command includes backrest Low, seat Off and footrest Low with master heat
+Off, so the retained levels are consistent with its known settings.
+
+Version 1.1.2 retains rc5's exact native Home command. Only after the existing
+two-second stable-neutral check confirms zero motor positions, master heat Off
+and massage Off does it clear remaining heat-zone levels with a separate Off
+packet. The follow-up sends no wake command. Home remains in progress until
+fresh feedback confirms neutral positions, heat/massage Off and all three zone
+levels Off. A queued latest request waits for that confirmation; Stop retains
+its immediate interruption behavior, and a failed Home discards waiting work.
+No extra reset is sent when all three zones already report Off.
+
+Version 1.1.2rc5 passed **1,492 tests** on both Home Assistant **2026.10.0**
+and **2026.12.4**, using Python **3.14.11**. Ruff lint, formatting and source
+whitespace checks passed. Seventeen new cases cover the stable-neutral delay,
+fresh and partial acknowledgments, queued control ordering, timeout, transport
+failure, cancellation, Stop, disconnect, stale feedback and invalid positions.
+Existing native Home, wake and memory handoff checks remain passing.
+
+The owner confirmed the follow-up clears all zones and leaves the wired
+controller off on the development chair. Position and heat feedback still do
+not independently establish controller power; its diagnostic entity remains
+an estimate. The longer Continuous massage test after HA restart remains
+outstanding.
+
+## Heat Off and massage heat-state behavior introduced in rc4
+
+Version 1.1.2rc4 applies the owner's requested Heat Off behavior: every explicit
+HA Heat Off action sets master heat and all three zone levels to Off in the same
+command. Fresh feedback must confirm both master Off and all three zones Off.
+Heat Off does not wake the controller, and it retains the stored timer choice.
+Heat On still sets all three zones High with Continuous selected. Automatic
+renewals and timer-only Continuous selection retain adjustments made afterward.
+Memory recall, native presets and observed physical-control reports retain their
+existing behavior; the reset belongs only to the explicit HA Heat Off action.
+
+The rc3 diagnostic recorded three completed HA heat actions with no action
+errors: Off, On, Off. Heat On's command and subsequent feedback reported all
+three zones High. The last Off command and feedback reported master heat Off
+but kept those High levels, matching the owner's report. Both Continuous choices
+were saved, heat renewal was stopped and massage renewal remained active. The
+massage diagnostic also recorded one initial recovery renewal after connection.
+It does not establish a 50-minute run after restart or ongoing physical heat
+while master heat was Off.
+
+The owner subsequently reported that the main Heat switch turned On when
+starting massage. The supplied diagnostic ends before that event, so its exact
+command and feedback sequence are not captured. The existing massage helper used
+the heat-preserve marker in both On and Off states; available evidence did not
+establish its Off-state behavior in every context. This does not prove that the
+marker caused the reported switch change.
+
+The rc4 candidate sends explicit heat Off in Continuous massage commands whenever
+the current chair status reports heat Off. It retains the existing preserve
+marker while heat is On, without changing heat timer or zone fields. The shared
+helper applies this to massage starts, automatic renewals and restart recovery.
+The owner subsequently reported the rc4 heat and massage behavior working as
+intended. No new packet capture accompanied that confirmation.
+
+Version 1.1.2rc4 passed **1,475 tests** on both Home Assistant **2026.10.0** and
+**2026.12.4**, using Python **3.14.11**, plus Ruff lint, formatting and whitespace
+checks. Each suite reported five existing dependency deprecation warnings.
+The 20 new cases cover all-zone Off commands, mixed and already-Off states,
+fresh zone feedback, cancellation of an unfinished Heat On, passive status and
+memory preservation, plus all five massage modes, renewal, timer selection and
+restart recovery with heat Off and saved High levels. The simulated response to
+the preserve marker exercises the reported symptom; it is not proof of the
+firmware's interpretation. Existing active-heat preserve-marker tests remain.
+Independent production review found no remaining blockers.
+
+The owner confirmed the all-Off zone reset and massage heat-state behavior on
+rc4. Sustained massage renewal after restart remains unconfirmed.
+
+## All-High Heat On behavior introduced in rc3
+
+Version 1.1.2rc3 applied the owner's requested Heat On behavior: every explicit
+HA Heat On action sets backrest, seat and footrest heat to High, including a
+repeated On action while heat is already running. It retains rc2's Continuous
+selection and save-before-start ordering. Individual zones can be adjusted after
+starting; automatic renewal and timer-selector Continuous preserve the current
+zone levels. In rc3, Heat Off also preserved them; rc4 replaces that behavior with
+all zones Off. Memory recall and native presets retain their own settings.
+
+The rc2 diagnostic showed a successful Gentle massage start, saved Continuous
+choices for both functions, no Bluetooth disconnects and two failed Heat On
+confirmations. All three reported heat zones were Off. Each heat command updated
+the native heat duration to 180 minutes but left the zone levels at Off, and the
+chair continued reporting master heat Off. The owner then set Backrest heat to
+Low and confirmed that Heat On succeeded with massage still running. This
+confirms the all-Off zone condition in that reported case. It does not establish
+a Continuous-massage conflict or a persistence failure.
+
+Version 1.1.2rc3 passed **1,455 tests** on both Home Assistant **2026.10.0** and
+**2026.12.4**, using Python **3.14.11**, plus Ruff lint, formatting and whitespace
+checks. Each suite reported five existing dependency deprecation warnings.
+The 23 new cases cover the recorded all-Off zone state, mixed levels, repeated
+Heat On, deferred heat during finite massage, incomplete zone acknowledgment,
+later adjustments through renewal and timer selection, Heat Off and saved memory
+levels. Independent production review found no remaining blockers.
+
+A subsequent rc3 diagnostic confirmed an all-High Heat On command and matching
+chair feedback. Direct HA massage startup with Continuous and heat startup with
+an enabled zone were confirmed on rc2. Sustained massage renewal after an HA
+restart remains unconfirmed.
+
+## Continuous start defaults retained from rc2
+
+The owner requested that every new HA massage-mode selection and Heat On action
+select Continuous for that function. Version 1.1.2rc2 applies that policy to all
+non-Off massage modes, including a mode change or repeated selection, and to Heat
+On even when heat is already on. A finite timer selected after the start applies
+to the current session; the next explicit HA start returns to Continuous.
+
+The Continuous choice is saved before any wake/start command. A failed save
+blocks that hardware start. Loading an existing file keeps its stored choices,
+and new or missing preference files retain the previous finite defaults. No
+migration changes finite choices on load; the policy applies only when a new
+explicit HA start runs. Loading preferences and sending Off never turn either
+function on. Memory recall keeps its saved timer/Continuous settings, and native
+presets retain their finite behavior. Heat recovery after reconnection still
+requires an explicit start. Heat renewal can defer while finite or unmanaged
+massage runs, so a Heat On action does not always establish its 180-minute
+Continuous timer immediately.
+
+The latest diagnostic comparison showed direct HA Vigorous and Wave selections
+with Continuous false and zero massage timer fields in the written commands.
+The owner identified that the Zooz automation included an explicit Continuous
+selection. A post-restart capture with stored choices false and a zero
+massage timer did not qualify for rc1's active-45-minute recovery. The intended
+before/after comparison was not completed, and these captures do not establish a
+new failure of rc1's renewal worker. They exposed a difference between the direct
+HA and automation workflows that the requested rc2 policy addresses.
+
+Version 1.1.2rc2 passed **1,432 tests** on both Home Assistant **2026.10.0** and
+**2026.12.4**, using Python **3.14.11**, plus Ruff lint, formatting and whitespace
+checks. Each suite reported five existing dependency deprecation warnings.
+The 79 added cases cover every massage mode, zero and finite timers, repeated
+starts, finite-after-start overrides, saving before hardware commands, failed
+saves and retry, real stored-choice reloads, cancelled/superseded starts and
+Off/reconnect during a pending save. Independent production review found no
+remaining blockers. The storage format and load defaults are unchanged.
+
+The owner subsequently confirmed that a direct HA massage start selected
+Continuous and showed Running. Finite-after-start behavior and the next start
+returning to Continuous still need a physical chair check. Sustained operation
+after restart also remains unconfirmed. The rc1 and 1.1.1 results below remain
+historical results.
+
+## Restart recovery retained from rc1
+
+The owner reported a massage stopping at approximately its native 45-minute
+limit despite Continuous being selected, and subsequently confirmed that Home
+Assistant had restarted while updating services. Version 1.1.1 restored the saved
+choice but did not resume renewal for a massage already running at connection time.
+
+Version 1.1.2rc1 added one recovery decision per connection, retained in 1.1.2. The first usable
+status must report a known active mode and the existing 45-minute massage timer,
+with Continuous selected. Recovery begins only after fresh status and full
+Bluetooth command capacity are established. It renews the current mode once
+immediately because the native timer's remaining duration is unknown, then uses
+the unchanged 40-minute interval. Recovery uses the existing renewal command,
+without an activation or movement target, and leaves heat renewal unchanged.
+
+A first usable Off or finite/unknown timer disarms recovery for that connection.
+An observed Off, mode/timer/preset change or intervening foreground control before
+adoption also invalidates the pending decision. Once attached, the worker retains
+the normal serialization, deferral and cancellation behavior. Renewal failure
+stops that worker rather than failing connection setup or replaying the command.
+An externally selected 45-minute massage during HA's absence is indistinguishable
+from an interrupted Continuous session using the saved boolean and reported
+settings; it can qualify while Continuous remains selected.
+
+Version 1.1.2rc1 passed **1,353 tests** on Home Assistant **2026.10.0** and
+**2026.12.4**, using Python **3.14.11**, plus Ruff lint, formatting and whitespace
+checks. Each suite reported five existing dependency deprecation warnings.
+The 47 new recovery cases cover setup readiness, active-mode recovery, preserved
+heat settings, initial Off and finite timers, Off with an unknown heat field,
+candidate changes, stale feedback, foreground commands, busy deferral, duplicate
+worker prevention, disconnect/shutdown and failed recovery without write replay.
+An independent runtime review found no remaining blockers.
+
+A subsequent rc1 diagnostic captured about 36 seconds after startup showed one
+automatic recovery renewal sent immediately after Ready. That confirms the initial recovery path in the
+reported run, not sustained renewal after a restart. The longer physical restart
+check remains incomplete. Simulated checks do not replace the chair check in the
+candidate's release notes. The 1.1.1 results below are historical baseline results.
+
+## Previous release checks
 
 Version 1.1.1 passed on both Home Assistant **2026.10.0** and **2026.11.2**:
 **1,306 tests** on each, plus Ruff lint and formatting.
@@ -208,14 +414,25 @@ empty-memory setup are also checked during release preparation.
 - Massage set to 15 minutes stopped at approximately 15 minutes. Repeating that
   setting about five minutes into a session extended operation to approximately
   20 minutes without an observed interruption.
+- On December 31, 2026, the owner reported that massage remained physically
+  active beyond an hour on 1.1.1. The running-session diagnostic records a Vigorous
+  start at 9:31 p.m. Central, renewals at 10:11 and 10:51, and active feedback at
+  10:59: an 88-minute session with two renewals, no recorded disconnects and no
+  write failures. This supports the 45-minute timer/40-minute renewal schedule on
+  that chair for this run; it does not establish indefinite operation or recovery
+  after a restart. Heat was reported On, but independent heat-countdown
+  preservation was not measured.
 - Heat set to 60 seconds stopped at approximately 60 seconds. Repeating that
   setting after 30 seconds extended operation to approximately 90 seconds.
 - Zero timer values did not establish untimed operation. Continuous is implemented
   by Home Assistant renewing supported native durations.
 
-Heat and massage renewal were demonstrated separately. The longer schedules
-below, combined operation, and the new memory/session integration still require
-physical validation. Automated checks cannot replace those timing tests.
+The shorter heat and massage renewal tests were demonstrated separately. The
+88-minute massage run adds evidence for its longer schedule, and the later rc1
+diagnostic confirms an initial recovery renewal. Indefinite operation, the full
+heat schedule, independent heat-countdown preservation, sustained renewal after
+restart and finite-after-start resets still require physical validation.
+Automated checks cannot replace those timing tests.
 
 ## Continuous operation
 
@@ -228,11 +445,21 @@ Each renewal is one command with a five-minute margin before native expiry. Thes
 intervals adapt the physically demonstrated shorter-duration renewal behavior.
 They are not claims of a firmware timer-disable feature.
 
-Saved choices survive reconnects and restarts. Active sessions do not resume
-without an explicit user start. Selecting Continuous while a function is Off
-only arms the choice. Off, lost connection, stale feedback or a failed renewal
-ends the session; the last native timer remains responsible for automatic shutoff.
-Automatic renewal never activates the chair.
+Each explicit HA non-Off massage selection or Heat On action uses Continuous,
+including a repeated selection while already running. Finite timer selection
+after the start applies to the current session, with the next start returning
+to Continuous. The choice is saved before wake/start, and a failed save prevents
+that hardware start. Existing saved choices and new/missing preference defaults
+are unchanged on load; loading sends no start command. Memory recall and native
+preset settings are not replaced by this direct-start policy.
+
+Saved choices survive reconnects and restarts. An active
+45-minute massage can regain renewal after the connection passes the recovery
+checks described above. Heat renewal still requires an explicit user start.
+Selecting Continuous while a function is Off only arms the choice. An observed
+Off, lost connection, stale feedback or a failed renewal ends the session; the
+last native timer remains responsible for automatic shutoff. Recovery never
+turns an observed Off function on. Automatic renewal never activates the chair.
 
 Heat renewal is deferred while finite or unmanaged massage is active, because
 an ordinary heat command can also renew the copied massage setting. A selected
@@ -314,8 +541,8 @@ retains its direction and Home behavior. The
 [Home and direction guide](docs/HOME-TEST.md) records the released timings and
 successful Home checks; promotion to stable does
 not require repeating those checks. These reports do not establish a calibrated
-physical step, every chair/firmware combination, or the longer Continuous timing
-combinations described above.
+physical step, every chair/firmware combination, or every Continuous timing
+combination described above.
 Sliders still target whole reported positions. Fractional targets or readback
 have not been verified. Rescaling their displayed numbers would not add precision,
 and this build does not change their range or step.
@@ -325,9 +552,14 @@ startup reliability through that path remains unresolved.
 
 The successful rc8 checks do not establish repeated Home, every subsequent
 control after Stop, or every comfort/settings handoff. Those remain recorded
-limits; they are not part of the direction-pulse check. Longer renewal
-schedules and combined heat/massage behavior retain their existing
-physical-validation limits.
+limits; they are not part of the direction-pulse check. The later 88-minute massage
+run does not establish indefinite operation, the full heat schedule or independent
+heat-countdown preservation. The rc1 recovery diagnostic establishes an initial
+renewal only; sustained operation after restart and finite-after-start resets
+remain physical-validation items. Home's all-Off zone reset and the wired
+controller remaining off were confirmed on rc5. Direct HA massage
+startup with Continuous and heat startup with an enabled zone were confirmed
+separately on rc2.
 
 Require successful configured GitHub validation workflows for the exact source
 revision before publishing a stable release.

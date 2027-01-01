@@ -1,4 +1,4 @@
-"""Durable timer choices never restore or resume an active chair session."""
+"""Durable choices load separately from connection-scoped renewal recovery."""
 
 import asyncio
 from pathlib import Path
@@ -57,6 +57,96 @@ async def test_new_store_defaults_finite_without_creating_a_file(preferences_has
     assert store.choices == {"heat": False, "massage": False}
     await store.async_close()
     assert await read_disk(preferences_hass) is None
+
+
+@pytest.mark.parametrize("kind,finite", [("heat", 60), ("massage", 15)])
+async def test_explicit_start_persists_continuous_and_next_start_replaces_saved_finite(
+    persisted_chair, preferences_hass, kind, finite
+):
+    chair, _store = persisted_chair
+    chair.controller.accept_status(
+        status_with(heat=False, massage=0, **{"6": 0, "7": 0, "8": 0, "9": 0})
+    )
+
+    async def start():
+        if kind == "heat":
+            await chair.controller.set_heat(True)
+        else:
+            await chair.controller.set_massage("Vigorous")
+
+    expected = {"heat": kind == "heat", "massage": kind == "massage"}
+    await start()
+    assert (await read_disk(preferences_hass))["continuous"] == expected
+    await chair.controller.set_timer(kind, finite)
+    assert (await read_disk(preferences_hass))["continuous"] == {"heat": False, "massage": False}
+    await start()
+    assert (await read_disk(preferences_hass))["continuous"] == expected
+    connection = Connection(preferences_hass, "02:00:00:00:00:AB")
+    connection.controller._write = AsyncMock()
+    await connection.load_preferences("entry_a")
+    assert connection.controller.timer_preferences == expected
+    assert not connection.controller.heat_renewal_diagnostics["active"]
+    assert not connection.controller.massage_renewal_diagnostics["active"]
+    connection.controller._write.assert_not_awaited()
+    await connection.close()
+
+
+async def test_loading_existing_finite_choices_does_not_migrate_or_adopt_active_chair(
+    preferences_hass,
+):
+    expected = {"heat": False, "massage": False}
+    await Store(preferences_hass, 1, "svago.timer_preferences.entry_a").async_save(
+        {"continuous": expected}
+    )
+    connection = Connection(preferences_hass, "02:00:00:00:00:AB")
+    connection.controller._write = AsyncMock()
+    await connection.load_preferences("entry_a")
+    controller = connection.controller
+    controller.set_connected(True)
+    controller.accept_status(status_with(heat=True, massage=2, **{"8": 0x2A, "9": 0x30}))
+    controller.resume_massage_after_connection()
+    await asyncio.sleep(0)
+    assert controller.timer_preferences == expected
+    assert not controller.heat_renewal_diagnostics["active"]
+    assert not controller.massage_renewal_diagnostics["active"]
+    controller._write.assert_not_awaited()
+    await connection.close()
+    assert (await read_disk(preferences_hass))["continuous"] == expected
+
+
+@pytest.mark.parametrize("kind", ["heat", "massage"])
+async def test_failed_start_save_is_retried_and_verified_before_later_start(
+    persisted_chair, preferences_hass, kind
+):
+    chair, store = persisted_chair
+    chair.controller.accept_status(status_with(heat=False, massage=0))
+    original = store._persist
+    store._persist = AsyncMock(side_effect=OSError("disk failed"))
+
+    async def start():
+        if kind == "heat":
+            await chair.controller.set_heat(True)
+        else:
+            await chair.controller.set_massage("Gentle")
+
+    try:
+        with pytest.raises(HomeAssistantError, match="could not be saved"):
+            await start()
+        assert chair.writes == []
+        assert store.diagnostics["pending"]
+        assert not getattr(chair.controller, f"{kind}_renewal_diagnostics")["active"]
+    finally:
+        store._persist = original
+
+    async def verified_write(packet):
+        assert (await read_disk(preferences_hass))["continuous"][kind] is True
+        await chair.write(packet)
+
+    chair.controller._write = verified_write
+    await start()
+    assert len(chair.writes) == 2
+    assert not store.diagnostics["pending"]
+    assert getattr(chair.controller, f"{kind}_renewal_diagnostics")["active"]
 
 
 async def test_roundtrip_isolated_per_entry_and_remove(preferences_hass):
@@ -200,7 +290,7 @@ async def test_suppressed_store_failure_is_detected_and_retry_saves_choice(prefe
     assert store.diagnostics["last_error"] is None
 
 
-async def test_connection_reload_restores_choices_without_ble_or_workers(preferences_hass):
+async def test_loaded_choices_wait_for_completed_connection_before_recovery(preferences_hass):
     store = TimerPreferences(preferences_hass, "entry_a")
     await store.async_load()
     store.update({"heat": True, "massage": True})
@@ -283,7 +373,7 @@ async def test_selection_while_off_persists_without_activating(
 
 
 @pytest.mark.parametrize("kind", ["heat", "massage"])
-async def test_disconnect_keeps_choice_but_requires_explicit_new_start(persisted_chair, kind):
+async def test_disconnect_keeps_choice_but_waits_for_completed_connection(persisted_chair, kind):
     chair, store = persisted_chair
     controller = chair.controller
     controller.restore_timer_preferences({"heat": True, "massage": True})

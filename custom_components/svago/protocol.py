@@ -158,16 +158,18 @@ class Status:
         """Renew one running mode without replaying heat On or motor movement.
 
         Repeating a 15-minute massage command is physically verified to renew
-        it. Using the known native maximum of 45 minutes is an adaptation that
-        still needs physical validation. Master heat 8F is the captured preserve
-        marker; independent heat expiry during renewal also needs validation.
+        it. The 45-minute setting renewed every 40 minutes also sustained one
+        observed 88-minute session. Use explicit Off when heat is Off. Retain
+        the captured 8F marker for active heat; its behavior with heat Off and
+        selected zones is unverified for these massage writes.
+        Independent heat expiry during renewal still needs validation.
         """
         mode = self.massage if mode is None else mode
         if mode not in MASSAGE_MODES[1:]:
             raise ValueError("Continuous massage requires an active massage mode.")
         frame = bytearray(self.command(motors=(0xFF,) * 4, massage=mode))
         frame[6:8] = (CONTINUOUS_MASSAGE_MINUTES * 60).to_bytes(2, "big")
-        frame[19] = 0x8F
+        frame[19] = 2 if self.heat is False else 0x8F
         frame[25] = checksum(frame)
         return bytes(frame)
 
@@ -181,6 +183,28 @@ class Status:
         """
         frame = bytearray(self.command(motors=(0xFF,) * 4, heat=True))
         frame[8:10] = (CONTINUOUS_HEAT_MINUTES * 60).to_bytes(2, "big")
+        frame[25] = checksum(frame)
+        return bytes(frame)
+
+    def heat_start_command(self, *, continuous: bool = False) -> bytes:
+        """Explicit Heat On selects High for all zones in the same command.
+
+        Automatic renewal and timer-only changes retain the current zone
+        selections. Only a new Heat On uses these requested startup defaults.
+        """
+        frame = bytearray(
+            self.continuous_heat_command()
+            if continuous
+            else self.command(motors=(0xFF,) * 4, heat=True)
+        )
+        frame[20:23] = bytes((HEAT_LEVELS.index("High"),) * len(HEAT_ZONES))
+        frame[25] = checksum(frame)
+        return bytes(frame)
+
+    def heat_off_command(self) -> bytes:
+        """Explicit Heat Off clears every zone in the same command."""
+        frame = bytearray(self.command(motors=(0xFF,) * 4, heat=False))
+        frame[20:23] = bytes(len(HEAT_ZONES))
         frame[25] = checksum(frame)
         return bytes(frame)
 

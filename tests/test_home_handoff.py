@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 from conftest import status_with
-from test_home import CAPTURED_HOME, HomeChair
+from test_home import CAPTURED_HOME, HomeChair, assert_home_with_zone_reset
 
 from custom_components.svago.controller import CommandSuperseded, ControlError
 from custom_components.svago.memory_protocol import MemoryProfile
@@ -117,7 +117,9 @@ async def test_foreground_controls_wait_for_verified_home(held_home, kind):
     assert chair.writes.count(CAPTURED_HOME) == 1
     assert chair.controller.last_home_request["outcome"] == "reported_neutral"
     assert chair.controller.last_home_request["neutral_stable_seconds"] >= 2
-    assert all(outcome == "reported_neutral" for _, outcome in chair.dispatches[1:])
+    assert chair.dispatches[1][0][20:23] == bytes(3)
+    assert chair.dispatches[1][1] == "waiting_for_reported_neutral"
+    assert all(outcome == "reported_neutral" for _, outcome in chair.dispatches[2:])
 
 
 @pytest.mark.parametrize("latest", ["tap", "backrest_tap", "seat_tap", "zone"])
@@ -144,7 +146,7 @@ async def test_only_latest_of_mixed_waiting_controls_dispatches(held_home, lates
         assert trace["startup_allowance_seconds"] == 0
         assert trace["startup_extended"] is False
     else:
-        assert len(chair.writes) == 2
+        assert len(chair.writes) == 3
         assert chair.writes[-1][22] == 3
         assert not any(packet[5] == 0x11 for packet in chair.writes)
 
@@ -163,7 +165,7 @@ async def test_settings_wait_before_lock_and_only_latest_executes(held_home):
     results = await asyncio.gather(*settings, return_exceptions=True)
     assert all(isinstance(result, CommandSuperseded) for result in results[:-1])
     assert results[-1] is None
-    assert len(chair.writes) == 2 and chair.writes[-1][22] == 3
+    assert len(chair.writes) == 3 and chair.writes[-1][22] == 3
 
 
 async def test_setting_queued_before_home_cannot_interrupt_it(held_home):
@@ -177,7 +179,7 @@ async def test_setting_queued_before_home_cannot_interrupt_it(held_home):
     assert chair.writes == [CAPTURED_HOME] and not home.done()
     chair.release.set()
     await asyncio.wait_for(home, 1)
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
 
 
 async def test_new_setting_after_home_replaces_follow_up_still_waiting_for_lock(held_home):
@@ -195,15 +197,20 @@ async def test_new_setting_after_home_replaces_follow_up_still_waiting_for_lock(
     with pytest.raises(CommandSuperseded):
         await older
     await asyncio.wait_for(newer, 1)
-    assert len(chair.writes) == 2 and chair.writes[-1][22] == 3
+    assert len(chair.writes) == 3 and chair.writes[-1][22] == 3
 
 
 async def test_dispatched_home_follow_up_failure_invalidates_newer_queued_setting(held_home):
     chair = held_home
     home = await chair.start_home()
     dispatched = asyncio.Event()
-    chair.feedback = False
-    chair.on_write = lambda packet: dispatched.set() if packet != CAPTURED_HOME else None
+
+    def withhold_follow_up_feedback(packet):
+        if packet[19] == 0x8F and packet[22] == 3:
+            chair.feedback = False
+            dispatched.set()
+
+    chair.on_write = withhold_follow_up_feedback
     first = chair.launch(chair.controller.set_heat_level("footrest", "High"))
     await asyncio.sleep(0)
     chair.release.set()
@@ -216,7 +223,7 @@ async def test_dispatched_home_follow_up_failure_invalidates_newer_queued_settin
         await first
     with pytest.raises(CommandSuperseded):
         await newer
-    assert len(chair.writes) == 2 and chair.writes[-1][22] == 3
+    assert len(chair.writes) == 3 and chair.writes[-1][22] == 3
 
 
 @pytest.mark.parametrize("cancel_latest", [False, True])
@@ -237,7 +244,7 @@ async def test_cancelled_waiter_cannot_cancel_home_or_revive_older(held_home, ca
     if cancel_latest:
         with pytest.raises(CommandSuperseded):
             await older
-        assert chair.writes == [CAPTURED_HOME]
+        assert_home_with_zone_reset(chair)
     else:
         await asyncio.wait_for(latest, 1)
         assert any(packet[16] == 0x82 for packet in chair.writes[1:])
@@ -261,7 +268,7 @@ async def test_cancellation_at_home_completion_never_revives_old_control(held_ho
     results = await asyncio.gather(old, latest, return_exceptions=True)
     assert isinstance(results[0], CommandSuperseded)
     assert isinstance(results[1], asyncio.CancelledError)
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
 
 
 async def test_stop_interrupts_home_and_discards_pending_controls_immediately(held_home):
@@ -293,7 +300,7 @@ async def test_repeated_home_joins_cycle_and_replaces_pending_action(held_home):
     await asyncio.wait_for(asyncio.gather(home, repeated), 1)
     with pytest.raises(CommandSuperseded):
         await pending
-    assert chair.writes == [CAPTURED_HOME]
+    assert_home_with_zone_reset(chair)
 
 
 def queue_timer_choice(chair, kind, continuous):
@@ -339,7 +346,10 @@ async def test_discarded_home_waiter_never_changes_either_timer(
     expected = {"failed_home": ControlError, "cancel": asyncio.CancelledError}
     assert isinstance(timer_result, expected.get(discard, CommandSuperseded))
     assert controller.timer_preferences == original and not commits
-    assert all(packet[13:17] == b"\x80" * 4 for packet in chair.writes[1:])
+    if discard in {"replaced", "cancel"}:
+        assert_home_with_zone_reset(chair)
+    else:
+        assert all(packet[13:17] == b"\x80" * 4 for packet in chair.writes[1:])
     assert not controller.heat_renewal_diagnostics["active"]
     assert not controller.massage_renewal_diagnostics["active"]
 
@@ -363,7 +373,7 @@ async def test_timer_choice_commits_once_after_verified_home(held_home, kind, co
     await asyncio.wait_for(asyncio.gather(home, timer), 1)
     assert commits == [(original | {kind: continuous}, "reported_neutral")]
     if continuous:
-        assert chair.writes == [CAPTURED_HOME]  # Arming when Off is local.
+        assert_home_with_zone_reset(chair)  # Arming when Off is local.
     else:
-        assert len(chair.writes) == 2
+        assert len(chair.writes) == 3
         assert controller.status.timer_minutes(kind) == (120 if kind == "heat" else 30)

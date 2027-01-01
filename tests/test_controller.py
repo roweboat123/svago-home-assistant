@@ -367,12 +367,13 @@ async def test_missing_heat_feedback_is_not_reported_as_success(chair):
 @pytest.mark.parametrize("kind", ["heat", "massage"])
 @pytest.mark.parametrize("reply", ["none", "wrong", "matching"])
 async def test_off_needs_new_matching_feedback_even_if_already_off(chair, kind, reply):
-    chair.controller.accept_status(status_with(heat=False, massage=0))
+    zones = {"20": 0, "21": 0, "22": 0} if kind == "heat" else {}
+    chair.controller.accept_status(status_with(heat=False, massage=0, **zones))
     chair.feedback = False
     if reply != "none":
         # A notification can arrive before the transport write returns.
         chair.on_write = lambda _: chair.controller.accept_status(
-            status_with(heat=reply == "wrong", massage=1 if reply == "wrong" else 0)
+            status_with(heat=reply == "wrong", massage=1 if reply == "wrong" else 0, **zones)
         )
     action = (
         chair.controller.set_heat(False) if kind == "heat" else chair.controller.set_massage("Off")
@@ -407,7 +408,8 @@ async def test_activation_feedback_cannot_confirm_an_already_on_setting(chair, k
         assert len(chair.writes) == 2
         assert chair.writes[0][5] == 0x11
         assert chair.writes[1][5] == 0
-        assert chair.writes[1][17] == 1 and chair.writes[1][19] == 1
+        assert chair.writes[1][17] == 1
+        assert chair.writes[1][19] == (0x8F if kind == "massage" else 1)
         assert not chair.controller.heat_renewal_diagnostics["active"]
         assert not chair.controller.massage_renewal_diagnostics["active"]
     finally:
@@ -421,18 +423,13 @@ async def test_activation_feedback_cannot_confirm_an_already_on_setting(chair, k
         (False, "7E020100100000000E10000000FFFFFFFF0000020202020000357E"),
     ],
 )
-async def test_heat_matches_physically_confirmed_commands_from_reported_settings(
-    chair, enabled, expected
-):
+def test_finite_heat_protocol_matches_physically_confirmed_commands(enabled, expected):
     # Exact phone-tested ON/OFF payloads, confirmed without observed side effects.
     # The confirmed option bytes now have names: 60 minutes and three Medium zones.
-    chair.controller.accept_status(
-        Status(bytes.fromhex("7E010200100000000E10000000000000000000020202020000397E"))
-    )
-    await chair.controller.set_heat(enabled)
-    assert chair.writes[-1] == bytes.fromhex(expected)
-    assert len(chair.writes) == (2 if enabled else 1)
-    assert chair.controller.last_heat_request["command_hex"] == expected
+    status = Status(bytes.fromhex("7E010200100000000E10000000000000000000020202020000397E"))
+    # Explicit HA On now selects Continuous; preserve the captured finite
+    # protocol contract independently of that newer controller policy.
+    assert status.command(motors=(0xFF,) * 4, heat=enabled) == bytes.fromhex(expected)
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -446,9 +443,11 @@ async def test_confirmed_heat_fields_survive_following_controls(chair, enabled):
     await chair.controller.step_position(0, 1)
     await chair.controller.stop_movement()
     after_heat = chair.writes[1:] if enabled else chair.writes
-    assert all(p[8:10] == b"\x0e\x10" for p in after_heat)
-    assert all(p[19] == (1 if enabled else 2) for p in after_heat)
-    assert all(p[20:23] == b"\x02\x02\x02" for p in after_heat)
+    assert all(p[8:10] == (b"\x2a\x30" if enabled else b"\x0e\x10") for p in after_heat)
+    assert all(p[19] in ((1 if enabled else 2), 0x8F) for p in after_heat)
+    assert chair.controller.status.heat is enabled
+    expected_zones = b"\x03" * 3 if enabled else b"\x00" * 3
+    assert all(p[20:23] == expected_zones for p in after_heat)
 
 
 async def test_diagnostic_headrest_four_uses_direction_instead_of_target_five(chair):
